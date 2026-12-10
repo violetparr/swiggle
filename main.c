@@ -25,8 +25,9 @@
 #define SAMPLE_RATE 32000
 #define BUF_SAMPLES 1024
 #define NUM_BUFS 4
-#define MAX_VOICES 24
-#define DELAY_MAX (SAMPLE_RATE / 2)
+#define MAX_VOICES 32
+#define MAX_PENDING 96
+#define DELAY_MAX (SAMPLE_RATE * 7 / 10)
 #define SINE_N 1024
 
 #define FADE_PX 110.0f          // how far behind the bar a line takes to fade back to black
@@ -50,12 +51,12 @@ enum { W_SINE, W_TRI, W_SQUARE, W_PULSE, W_SAW };
 
 typedef struct {
 	u8 wave, wave2;
-	float detune, mix2;        // second oscillator
-	float a, d, s, r;          // envelope (seconds / level)
-	float vibDepth, vibRate;   // vibrato
-	float pitchStart, pitchTime; // pitch glide into the note (ratio, seconds); 0 = none
-	float fmRatio, fmIndex;    // FM bell / pluck shimmer
-	float cutoff;              // one-pole low-pass (0..1, 1 = open)
+	float detune, mix2;            // second oscillator (detune is a pitch ratio)
+	float a, d, s, r;              // envelope (seconds / sustain level)
+	float vibDepth, vibRate, vibDelay; // vibrato that fades in after vibDelay seconds
+	float pitchStart, pitchTime;   // pitch glide into the note (ratio, seconds); 0 = none
+	float fmRatio, fmIndex;        // FM shimmer for bells, harps, marimbas
+	float cutoff, fenv, q;         // resonant low-pass in Hz (0 = off), envelope sweep in Hz, damping
 	float gain;
 	int octave;
 } Patch;
@@ -64,71 +65,84 @@ typedef struct {
 	const char* name;
 	const char* desc;
 	float bpm;
-	int root;
-	int scale[8];
-	int scaleLen;
-	float delayTime, feedback, wet;
-	u32 palette[4];   // pastel colour per instrument (0xRRGGBB)
+	int tonic;                     // MIDI note at the bottom of the screen
+	const int* mode;               // 7-note scale
+	int prog[4];                   // chord (scale degree) for each quarter of the screen
+	bool sevenths;
+	float delayTime, delayFb, delayWet;
+	float revSize, revWet;
+	u32 palette[4];                // pastel colour per instrument (0xRRGGBB)
 	u32 skyTop, skyBot;
 	Patch patch[NUM_ROLES];
 } Vibe;
 
+static const int MODE_MAJOR[7]  = {0, 2, 4, 5, 7, 9, 11};
+static const int MODE_LYDIAN[7] = {0, 2, 4, 6, 7, 9, 11};
+static const int MODE_DORIAN[7] = {0, 2, 3, 5, 7, 9, 10};
+
 // ---------------------------------------------------------------- the vibes
 static const Vibe vibes[NUM_VIBES] = {
-	{ // STAR: sparkly electronic, chiptune-y cartoon soundtrack feel
-		"Starlight", "sparkly electronic synths", 128.0f, 60,
-		{0, 2, 4, 7, 9}, 5, 0.1875f, 0.35f, 0.30f,
-		{0xC9B6FF, 0xA8EFD0, 0xFFE9A0, 0xA9D8FF}, 0x2B1B4F, 0x6A4C93,
-		{
-			{.wave=W_PULSE, .wave2=W_SQUARE, .detune=1.005f, .mix2=0.4f, .a=0.005f, .d=0.25f, .s=0.5f, .r=0.15f,
-			 .vibDepth=0.006f, .vibRate=5.5f, .cutoff=0.5f, .gain=0.30f, .octave=0},
-			{.wave=W_TRI, .a=0.005f, .d=0.3f, .s=0.6f, .r=0.1f, .cutoff=1.0f, .gain=0.60f, .octave=-1},
-			{.wave=W_SQUARE, .a=0.001f, .d=0.12f, .s=0.0f, .r=0.08f, .cutoff=0.35f, .gain=0.30f, .octave=1},
-			{.wave=W_SAW, .wave2=W_SAW, .detune=1.008f, .mix2=0.5f, .a=0.08f, .d=0.6f, .s=0.5f, .r=0.4f,
-			 .vibDepth=0.003f, .vibRate=4.0f, .cutoff=0.08f, .gain=0.35f, .octave=0},
+	{ // STAR: bright electronic cartoon-soundtrack synths. I - V - vi - IV
+		.name = "Starlight", .desc = "sparkly electronic synths", .bpm = 124, .tonic = 60,
+		.mode = MODE_MAJOR, .prog = {0, 4, 5, 3}, .sevenths = false,
+		.delayTime = 0.363f, .delayFb = 0.35f, .delayWet = 0.28f, .revSize = 0.82f, .revWet = 0.25f,
+		.palette = {0xC9B6FF, 0xA8EFD0, 0xFFE9A0, 0xA9D8FF}, .skyTop = 0x2B1B4F, .skyBot = 0x6A4C93,
+		.patch = {
+			{.wave=W_PULSE, .wave2=W_SAW, .detune=1.006f, .mix2=0.35f, .a=0.01f, .d=0.4f, .s=0.55f, .r=0.35f,
+			 .vibDepth=0.007f, .vibRate=5.5f, .vibDelay=0.25f, .cutoff=1800, .fenv=2600, .q=0.55f, .gain=0.30f},
+			{.wave=W_TRI, .wave2=W_SQUARE, .detune=1.0f, .mix2=0.25f, .a=0.005f, .d=0.25f, .s=0.5f, .r=0.15f,
+			 .cutoff=900, .fenv=600, .q=0.8f, .gain=0.55f, .octave=-2},
+			{.wave=W_SINE, .a=0.001f, .d=0.35f, .s=0.0f, .r=0.4f, .fmRatio=4.0f, .fmIndex=0.45f,
+			 .gain=0.32f, .octave=1},
+			{.wave=W_SAW, .wave2=W_SAW, .detune=1.0075f, .mix2=0.5f, .a=0.35f, .d=1.5f, .s=0.6f, .r=1.4f,
+			 .vibDepth=0.003f, .vibRate=4.0f, .cutoff=700, .fenv=700, .q=0.9f, .gain=0.22f},
 		}
 	},
-	{ // HEART: soft orchestra (strings, cello, harp, flute)
-		"Heartstrings", "a soft dreamy orchestra", 84.0f, 55,
-		{0, 2, 4, 5, 7, 9, 11}, 7, 0.35f, 0.30f, 0.35f,
-		{0xFFB7CE, 0xFFD3B0, 0xF7A1B5, 0xD9C2FF}, 0x4A1F3D, 0xB0577A,
-		{
-			{.wave=W_SAW, .wave2=W_SAW, .detune=1.004f, .mix2=0.5f, .a=0.12f, .d=0.5f, .s=0.8f, .r=0.5f,
-			 .vibDepth=0.004f, .vibRate=5.0f, .cutoff=0.06f, .gain=0.50f, .octave=0},
-			{.wave=W_SAW, .a=0.06f, .d=0.4f, .s=0.8f, .r=0.4f, .cutoff=0.04f, .gain=0.70f, .octave=-1},
-			{.wave=W_SINE, .a=0.002f, .d=0.9f, .s=0.0f, .r=0.6f, .fmRatio=2.0f, .fmIndex=0.25f,
-			 .cutoff=1.0f, .gain=0.45f, .octave=1},
-			{.wave=W_SINE, .wave2=W_TRI, .detune=1.0f, .mix2=0.3f, .a=0.10f, .d=0.5f, .s=0.7f, .r=0.3f,
-			 .vibDepth=0.006f, .vibRate=5.0f, .cutoff=0.3f, .gain=0.35f, .octave=0},
+	{ // HEART: soft orchestra - strings, cello, harp, flute/choir. I - vi - IV - V
+		.name = "Heartstrings", .desc = "a soft dreamy orchestra", .bpm = 84, .tonic = 55,
+		.mode = MODE_MAJOR, .prog = {0, 5, 3, 4}, .sevenths = false,
+		.delayTime = 0.357f, .delayFb = 0.2f, .delayWet = 0.15f, .revSize = 0.88f, .revWet = 0.45f,
+		.palette = {0xFFB7CE, 0xFFD3B0, 0xF7A1B5, 0xD9C2FF}, .skyTop = 0x4A1F3D, .skyBot = 0xB0577A,
+		.patch = {
+			{.wave=W_SAW, .wave2=W_SAW, .detune=1.005f, .mix2=0.5f, .a=0.22f, .d=0.8f, .s=0.8f, .r=1.0f,
+			 .vibDepth=0.006f, .vibRate=5.5f, .vibDelay=0.3f, .cutoff=1500, .fenv=1200, .q=1.0f, .gain=0.35f},
+			{.wave=W_SAW, .a=0.08f, .d=0.5f, .s=0.8f, .r=0.7f, .cutoff=600, .fenv=400, .q=1.0f,
+			 .gain=0.50f, .octave=-1},
+			{.wave=W_SINE, .wave2=W_TRI, .detune=2.0f, .mix2=0.15f, .a=0.002f, .d=1.6f, .s=0.0f, .r=1.4f,
+			 .fmRatio=2.0f, .fmIndex=0.3f, .gain=0.35f},
+			{.wave=W_TRI, .wave2=W_SINE, .detune=2.0f, .mix2=0.3f, .a=0.45f, .d=1.0f, .s=0.75f, .r=1.6f,
+			 .vibDepth=0.005f, .vibRate=5.0f, .vibDelay=0.4f, .cutoff=1400, .fenv=300, .q=1.1f, .gain=0.22f},
 		}
 	},
-	{ // WATER: plinky plunky droplets, bubbles and marimba
-		"Raindrop", "plinky plunky water", 110.0f, 67,
-		{0, 2, 4, 7, 9}, 5, 0.22f, 0.45f, 0.35f,
-		{0x9FE6F0, 0xB5F2DC, 0xB8C4FF, 0xDDF3FF}, 0x0E2F44, 0x2E7C8F,
-		{
-			{.wave=W_SINE, .a=0.001f, .d=0.18f, .s=0.0f, .r=0.1f, .pitchStart=0.6f, .pitchTime=0.04f,
-			 .cutoff=1.0f, .gain=0.55f, .octave=0},
-			{.wave=W_SINE, .a=0.002f, .d=0.35f, .s=0.0f, .r=0.2f, .pitchStart=1.5f, .pitchTime=0.05f,
-			 .cutoff=1.0f, .gain=0.75f, .octave=-2},
-			{.wave=W_SINE, .a=0.001f, .d=0.4f, .s=0.0f, .r=0.3f, .fmRatio=3.5f, .fmIndex=0.35f,
-			 .cutoff=1.0f, .gain=0.40f, .octave=0},
-			{.wave=W_TRI, .a=0.01f, .d=0.3f, .s=0.2f, .r=0.3f, .pitchStart=0.7f, .pitchTime=0.1f,
-			 .vibDepth=0.02f, .vibRate=9.0f, .cutoff=0.6f, .gain=0.30f, .octave=0},
+	{ // WATER: plinky plunky droplets, marimba and bubbles. Dreamy lydian: I - II - vi - V
+		.name = "Raindrop", .desc = "plinky plunky water", .bpm = 104, .tonic = 62,
+		.mode = MODE_LYDIAN, .prog = {0, 1, 5, 4}, .sevenths = false,
+		.delayTime = 0.433f, .delayFb = 0.45f, .delayWet = 0.35f, .revSize = 0.85f, .revWet = 0.35f,
+		.palette = {0x9FE6F0, 0xB5F2DC, 0xB8C4FF, 0xDDF3FF}, .skyTop = 0x0E2F44, .skyBot = 0x2E7C8F,
+		.patch = {
+			{.wave=W_SINE, .a=0.001f, .d=0.28f, .s=0.0f, .r=0.25f, .pitchStart=0.55f, .pitchTime=0.035f,
+			 .fmRatio=1.5f, .fmIndex=0.15f, .gain=0.45f},
+			{.wave=W_SINE, .a=0.002f, .d=0.45f, .s=0.0f, .r=0.35f, .pitchStart=1.7f, .pitchTime=0.06f,
+			 .gain=0.65f, .octave=-2},
+			{.wave=W_SINE, .a=0.001f, .d=0.5f, .s=0.0f, .r=0.4f, .fmRatio=4.0f, .fmIndex=0.55f,
+			 .gain=0.35f, .octave=1},
+			{.wave=W_TRI, .a=0.02f, .d=0.5f, .s=0.3f, .r=0.6f, .pitchStart=0.7f, .pitchTime=0.12f,
+			 .vibDepth=0.025f, .vibRate=8.0f, .cutoff=2000, .q=1.2f, .gain=0.22f},
 		}
 	},
-	{ // MOON: sleepy lo-fi glow with long echoes
-		"Moonbeam", "sleepy lo-fi glow", 76.0f, 57,
-		{0, 3, 5, 7, 10}, 5, 0.42f, 0.50f, 0.40f,
-		{0xD6C8FF, 0xA7B8E8, 0xFFE7B3, 0xE6B8D8}, 0x141B33, 0x3B3F6B,
-		{
-			{.wave=W_TRI, .wave2=W_SINE, .detune=2.0f, .mix2=0.25f, .a=0.02f, .d=0.8f, .s=0.3f, .r=0.8f,
-			 .vibDepth=0.005f, .vibRate=3.0f, .cutoff=0.7f, .gain=0.45f, .octave=0},
-			{.wave=W_SINE, .a=0.01f, .d=0.6f, .s=0.5f, .r=0.5f, .cutoff=1.0f, .gain=0.70f, .octave=-1},
-			{.wave=W_SINE, .a=0.002f, .d=1.2f, .s=0.0f, .r=1.0f, .fmRatio=1.0f, .fmIndex=0.15f,
-			 .cutoff=1.0f, .gain=0.35f, .octave=1},
-			{.wave=W_SAW, .wave2=W_SAW, .detune=1.01f, .mix2=0.5f, .a=0.4f, .d=1.0f, .s=0.7f, .r=1.2f,
-			 .cutoff=0.03f, .gain=0.40f, .octave=0},
+	{ // MOON: sleepy lo-fi with jazzy sevenths. i7 - IV7 - VII7 - i7 (dorian)
+		.name = "Moonbeam", .desc = "sleepy lo-fi glow", .bpm = 72, .tonic = 57,
+		.mode = MODE_DORIAN, .prog = {0, 3, 6, 0}, .sevenths = true,
+		.delayTime = 0.625f, .delayFb = 0.45f, .delayWet = 0.30f, .revSize = 0.9f, .revWet = 0.45f,
+		.palette = {0xD6C8FF, 0xA7B8E8, 0xFFE7B3, 0xE6B8D8}, .skyTop = 0x141B33, .skyBot = 0x3B3F6B,
+		.patch = {
+			{.wave=W_TRI, .wave2=W_SINE, .detune=2.0f, .mix2=0.2f, .a=0.02f, .d=1.0f, .s=0.35f, .r=1.0f,
+			 .vibDepth=0.006f, .vibRate=3.0f, .vibDelay=0.2f, .cutoff=1600, .fenv=800, .q=0.9f, .gain=0.38f},
+			{.wave=W_SINE, .wave2=W_TRI, .detune=1.0f, .mix2=0.3f, .a=0.01f, .d=0.7f, .s=0.5f, .r=0.6f,
+			 .gain=0.60f, .octave=-2},
+			{.wave=W_SINE, .a=0.002f, .d=1.5f, .s=0.0f, .r=1.2f, .fmRatio=1.0f, .fmIndex=0.4f, .gain=0.32f},
+			{.wave=W_SAW, .wave2=W_SAW, .detune=1.01f, .mix2=0.5f, .a=0.7f, .d=1.5f, .s=0.7f, .r=2.0f,
+			 .cutoff=550, .fenv=300, .q=1.0f, .gain=0.25f},
 		}
 	},
 };
@@ -153,18 +167,35 @@ static bool wrapped;
 typedef struct {
 	bool on;
 	const Patch* p;
-	float ph1, ph2, phm, inc, vibPh;
+	float ph1, ph2, phm, inc, vibPh, vibAmt, vibInc;
 	float env, aInc, dK, rK;
 	int stage, gate;
 	float pitchMul, pitchK;
-	float lp;
+	float low, band;
+	float gL, gR;
 } Voice;
 static Voice voices[MAX_VOICES];
 
+typedef struct { int delay; const Patch* p; int midi, gate; float vel, pan; } Pending;
+static Pending pend[MAX_PENDING];
+static int npend;
+
 static float sineTab[SINE_N];
-static float delayBuf[DELAY_MAX];
+
+// ping-pong echo
+static float dlyL[DELAY_MAX], dlyR[DELAY_MAX];
 static int dIdx;
-static float fbLp;
+static float dLpL, dLpR;
+
+// small stereo reverb (Freeverb-style)
+#define NCOMB 4
+static const int combLen[2][NCOMB] = {{809, 861, 926, 983}, {826, 878, 943, 1000}};
+static const int apLen[2][2] = {{403, 320}, {420, 337}};
+static float combBuf[2][NCOMB][1024];
+static int combIdx[2][NCOMB];
+static float combLp[2][NCOMB];
+static float apBuf[2][2][512];
+static int apIdx[2][2];
 
 static ndspWaveBuf waveBuf[NUM_BUFS];
 static s16* audioMem;
@@ -193,6 +224,8 @@ static inline u32 lerpCol(u32 rgbA, u8 aA, u32 rgbB, u8 aB, float t) {
 	return C2D_Color32(r, g, b, a);
 }
 
+static inline float frand(void) { return (rand() & 0xFFFF) / 65535.0f; }
+
 // ---------------------------------------------------------------- synth
 static inline float sinLook(float ph) {
 	ph -= floorf(ph);
@@ -204,41 +237,58 @@ static inline float osc(int w, float ph) {
 	switch (w) {
 		case W_SINE:   return sineTab[(int)(ph * SINE_N) & (SINE_N - 1)];
 		case W_TRI:    return 4.0f * fabsf(ph - 0.5f) - 1.0f;
-		case W_SQUARE: return ph < 0.5f ? 0.8f : -0.8f;
-		case W_PULSE:  return ph < 0.25f ? 0.8f : -0.8f;
+		case W_SQUARE: return ph < 0.5f ? 0.7f : -0.7f;
+		case W_PULSE:  return ph < 0.25f ? 0.7f : -0.7f;
 		case W_SAW:
 		default:       return 2.0f * ph - 1.0f;
 	}
 }
 
-static void noteOn(const Patch* p, int midi, int gateSamples) {
+static void noteOn(const Patch* p, int midi, int gateSamples, float vel, float pan) {
 	Voice* v = NULL;
 	for (int i = 0; i < MAX_VOICES; i++)
 		if (!voices[i].on) { v = &voices[i]; break; }
-	if (!v) { // steal the quietest voice
-		v = &voices[0];
-		for (int i = 1; i < MAX_VOICES; i++)
-			if (voices[i].env < v->env) v = &voices[i];
+	if (!v) { // steal the quietest voice, preferring ones already fading out
+		float best = 1e9f;
+		for (int i = 0; i < MAX_VOICES; i++) {
+			float score = voices[i].env + (voices[i].stage < 2 ? 1.0f : 0.0f);
+			if (score < best) { best = score; v = &voices[i]; }
+		}
 	}
+	if (pan < -1) pan = -1;
+	if (pan > 1) pan = 1;
+	float a = (pan + 1.0f) * (PI_F / 4.0f);       // equal-power pan
 	float freq = 440.0f * powf(2.0f, (midi - 69) / 12.0f);
+
 	memset(v, 0, sizeof(*v));
 	v->on = true;
 	v->p = p;
 	v->inc = freq / SAMPLE_RATE;
-	v->vibPh = (rand() & 255) / 256.0f;
+	v->vibPh = frand();
+	v->vibInc = p->vibDelay > 0 ? 1.0f / (p->vibDelay * SAMPLE_RATE) : 1.0f;
 	v->aInc = 1.0f / (fmaxf(p->a, 0.001f) * SAMPLE_RATE);
 	v->dK = expf(-4.0f / (fmaxf(p->d, 0.01f) * SAMPLE_RATE));
 	v->rK = expf(-5.0f / (fmaxf(p->r, 0.01f) * SAMPLE_RATE));
 	v->gate = gateSamples;
 	v->pitchMul = p->pitchStart > 0 ? p->pitchStart : 1.0f;
 	v->pitchK = p->pitchTime > 0 ? expf(-4.0f / (p->pitchTime * SAMPLE_RATE)) : 0.0f;
+	v->gL = cosf(a) * vel * p->gain;
+	v->gR = sinf(a) * vel * p->gain;
+}
+
+// Queue a note to start a little later (strums, sparkles, humanised timing).
+static void schedule(int delay, const Patch* p, int midi, int gate, float vel, float pan) {
+	if (delay <= 0) { noteOn(p, midi, gate, vel, pan); return; }
+	if (npend >= MAX_PENDING) return;
+	pend[npend++] = (Pending){delay, p, midi, gate, vel, pan};
 }
 
 static inline float renderVoice(Voice* v) {
 	const Patch* p = v->p;
 	float vib = 1.0f;
 	if (p->vibDepth > 0) {
-		vib += p->vibDepth * sinLook(v->vibPh);
+		if (v->vibAmt < 1.0f) v->vibAmt += v->vibInc;
+		vib += p->vibDepth * v->vibAmt * sinLook(v->vibPh);
 		v->vibPh += p->vibRate / SAMPLE_RATE;
 		if (v->vibPh >= 1) v->vibPh -= 1;
 	}
@@ -259,7 +309,15 @@ static inline float renderVoice(Voice* v) {
 	}
 	v->ph1 += inc;
 	v->ph1 -= floorf(v->ph1);
-	v->lp += p->cutoff * (x - v->lp);
+
+	if (p->cutoff > 0) { // resonant state-variable low-pass that opens with the envelope
+		float f = (p->cutoff + p->fenv * v->env) * (2.0f * PI_F / SAMPLE_RATE);
+		if (f > 0.85f) f = 0.85f;
+		v->low += f * v->band;
+		float high = x - v->low - p->q * v->band;
+		v->band += f * high;
+		x = v->low;
+	}
 
 	switch (v->stage) {
 		case 0:
@@ -271,11 +329,34 @@ static inline float renderVoice(Voice* v) {
 			break;
 		default:
 			v->env *= v->rK;
-			if (v->env < 0.0005f) v->on = false;
+			if (v->env < 0.0003f) v->on = false;
 			break;
 	}
 	if (v->stage < 2 && --v->gate <= 0) v->stage = 2;
-	return v->lp * v->env * p->gain;
+	return x * v->env;
+}
+
+static inline float reverbCh(int ch, float in, float fb) {
+	float out = 0;
+	for (int k = 0; k < NCOMB; k++) {
+		int i = combIdx[ch][k];
+		float y = combBuf[ch][k][i];
+		combLp[ch][k] = y * 0.7f + combLp[ch][k] * 0.3f;     // damping
+		combBuf[ch][k][i] = in + combLp[ch][k] * fb;
+		if (++i >= combLen[ch][k]) i = 0;
+		combIdx[ch][k] = i;
+		out += y;
+	}
+	for (int k = 0; k < 2; k++) {
+		int i = apIdx[ch][k];
+		float b = apBuf[ch][k][i];
+		float o = b - out;
+		apBuf[ch][k][i] = out + b * 0.5f;
+		if (++i >= apLen[ch][k]) i = 0;
+		apIdx[ch][k] = i;
+		out = o;
+	}
+	return out * 0.25f;
 }
 
 // ---------------------------------------------------------------- particles
@@ -297,54 +378,204 @@ static void spawnParticle(float x, float y, u32 rgb) {
 	}
 }
 
-// ---------------------------------------------------------------- sequencer
+// ---------------------------------------------------------------- music theory
 static float stepSamples(void) {
 	return SAMPLE_RATE * 60.0f / vibes[vibe].bpm / 2.0f;
 }
 
-// Is stroke `si` in column `col`? If so give its average height and the note.
-static bool strokeInCol(int si, int col, int role, int* midiOut, float* yOut) {
-	const Vibe* V = &vibes[vibe];
-	int x0 = col * COL_W, x1 = x0 + COL_W;
-	int sum = 0, cnt = 0;
-	const Stroke* s = &strokes[si];
-	for (int i = s->start; i < s->start + s->count; i++)
-		if (pts[i].x >= x0 && pts[i].x < x1) { sum += pts[i].y; cnt++; }
-	if (!cnt) return false;
-	float y = (float)sum / cnt;
-	int range = V->scaleLen * 2 + 1;   // a bit over two octaves, top of screen = high
-	int deg = (int)((1.0f - y / SCR_H) * range);
-	if (deg < 0) deg = 0;
-	if (deg >= range) deg = range - 1;
-	int midi = V->root + V->scale[deg % V->scaleLen] + 12 * (deg / V->scaleLen)
-	         + 12 * V->patch[role].octave;
-	if (midiOut) *midiOut = midi;
-	if (yOut) *yOut = y;
-	return true;
+static int degToMidi(const Vibe* V, int deg) {
+	int o = deg >= 0 ? deg / 7 : -((6 - deg) / 7);
+	return V->tonic + V->mode[deg - o * 7] + 12 * o;
 }
 
+static bool degIn(int deg, const int* set, int n) {
+	int m = ((deg % 7) + 7) % 7;
+	for (int i = 0; i < n; i++)
+		if (set[i] == m) return true;
+	return false;
+}
+
+static int snapDeg(int d, const int* set, int n) {
+	for (int k = 0; k < 7; k++) {
+		if (degIn(d + k, set, n)) return d + k;
+		if (degIn(d - k, set, n)) return d - k;
+	}
+	return d;
+}
+
+#define DEG_RANGE 17   // about two and a half octaves from bottom to top of the screen
+
+static int yToDeg(float y) {
+	int d = (int)((1.0f - y / SCR_H) * DEG_RANGE);
+	if (d < 0) d = 0;
+	if (d >= DEG_RANGE) d = DEG_RANGE - 1;
+	return d;
+}
+
+// The chord for the quarter of the screen that `col` is in, as scale degrees.
+static int chordTones(int col, int* out) {
+	const Vibe* V = &vibes[vibe];
+	int r = V->prog[(col / (STEPS / 4)) & 3];
+	int n = 0;
+	out[n++] = r % 7;
+	out[n++] = (r + 2) % 7;
+	out[n++] = (r + 4) % 7;
+	if (V->sevenths) out[n++] = (r + 6) % 7;
+	return n;
+}
+
+// Which note a role plays for a line at height y in column col. Everything is
+// snapped onto the current chord so all the lines mesh together.
+static int noteFor(int role, int col, float y) {
+	const Vibe* V = &vibes[vibe];
+	int ct[4];
+	int n = chordTones(col, ct);
+	int d = yToDeg(y), dd;
+	if (role == ROLE_LEAD) {        // chord tones plus the sweet 9th and 6th
+		int set[6];
+		for (int i = 0; i < n; i++) set[i] = ct[i];
+		set[n] = (ct[0] + 1) % 7;
+		set[n + 1] = (ct[0] + 5) % 7;
+		dd = snapDeg(d, set, n + 2);
+	} else if (role == ROLE_BASS) { // root or fifth
+		int set[2] = {ct[0], ct[2]};
+		dd = snapDeg(d, set, 2);
+	} else {
+		dd = snapDeg(d, ct, n);
+	}
+	return degToMidi(V, dd) + 12 * V->patch[role].octave;
+}
+
+// ---------------------------------------------------------------- reading the drawing
+typedef struct { float y, ymin, ymax; } Cluster;
+
+// Every separate place a line crosses a column. A loop crossed at its top,
+// middle and bottom gives three clusters, so all three get played.
+static int getClusters(int si, int col, Cluster* out, int max) {
+	int x0 = col * COL_W, x1 = x0 + COL_W;
+	float ys[96];
+	int n = 0;
+	const Stroke* s = &strokes[si];
+	for (int i = s->start; i < s->start + s->count && n < 96; i++)
+		if (pts[i].x >= x0 && pts[i].x < x1) ys[n++] = pts[i].y;
+	if (!n) return 0;
+	for (int i = 1; i < n; i++) { // insertion sort, n is small
+		float t = ys[i];
+		int j = i - 1;
+		while (j >= 0 && ys[j] > t) { ys[j + 1] = ys[j]; j--; }
+		ys[j + 1] = t;
+	}
+	int nc = 0;
+	float sum = ys[0], lo = ys[0];
+	int cnt = 1;
+	for (int i = 1; i <= n; i++) {
+		if (i == n || ys[i] - ys[i - 1] > 12.0f) {
+			if (nc < max) out[nc++] = (Cluster){sum / cnt, lo, ys[i - 1]};
+			if (i < n) { sum = ys[i]; lo = ys[i]; cnt = 1; }
+		} else {
+			sum += ys[i];
+			cnt++;
+		}
+	}
+	return nc;
+}
+
+static int findNear(const Cluster* c, int n, float y, float tol) {
+	int best = -1;
+	float bd = tol;
+	for (int i = 0; i < n; i++) {
+		float d = fabsf(c[i].y - y);
+		if (d <= bd) { bd = d; best = i; }
+	}
+	return best;
+}
+
+// ---------------------------------------------------------------- sequencer
 static void triggerStep(int col) {
 	const Vibe* V = &vibes[vibe];
-	int ss = (int)stepSamples();
+	float ss = stepSamples();
+	bool chordChange = (col % (STEPS / 4)) == 0;
+	int sparkles = 0;
+
 	for (int si = 0; si < nstrokes; si++) {
 		int role = si % NUM_ROLES;
-		int midi;
-		float y;
-		if (!strokeInCol(si, col, role, &midi, &y)) continue;
+		const Patch* P = &V->patch[role];
+		Cluster cl[8], prev[8];
+		int n = getClusters(si, col, cl, 8);
+		if (!n) continue;
+		int np = col > 0 ? getClusters(si, col - 1, prev, 8) : 0;
+		float pan = ((si * 7) % 5 - 2) * 0.2f;     // spread lines across the stereo field
 
-		// Leads tie notes of the same pitch, pads hold for as long as the line runs.
-		bool tie = (role == ROLE_LEAD || role == ROLE_PAD);
-		int len = 1;
-		if (tie) {
-			int pm;
-			if (col > 0 && strokeInCol(si, col - 1, role, &pm, NULL) && (role == ROLE_PAD || pm == midi))
-				continue;
-			while (col + len < STEPS && strokeInCol(si, col + len, role, &pm, NULL)
-			       && (role == ROLE_PAD || pm == midi))
-				len++;
+		for (int c = 0; c < n; c++) {
+			float y = cl[c].y;
+			int midi = noteFor(role, col, y);
+			int p = findNear(prev, np, y, 12.0f);
+			int jitter = rand() % 64;                  // tiny human timing wobble
+			float vel = 0.8f + 0.2f * frand();
+			bool started = true;
+
+			if (role == ROLE_LEAD || role == ROLE_PAD) {
+				// A line that just carries on holds its note instead of re-plucking.
+				bool continues = p >= 0 && (role == ROLE_PAD ? !chordChange
+				                                              : noteFor(role, col - 1, prev[p].y) == midi);
+				if (continues) { started = false; }
+				else {
+					int len = 1;
+					float ty = y;
+					while (col + len < STEPS) {
+						if (role == ROLE_PAD && ((col + len) % (STEPS / 4)) == 0) break;
+						Cluster nx[8];
+						int nn = getClusters(si, col + len, nx, 8);
+						int j = findNear(nx, nn, ty, 12.0f);
+						if (j < 0) break;
+						if (role == ROLE_LEAD && noteFor(role, col + len, nx[j].y) != midi) break;
+						ty = nx[j].y;
+						len++;
+					}
+					int gate = (int)(len * ss + 0.25f * ss);   // a little overlap into the next note
+					if (role == ROLE_PAD) {
+						// a soft three-note chord, spread wide
+						int ct[4];
+						int nct = chordTones(col, ct);
+						int d0 = snapDeg(yToDeg(y), ct, nct);
+						int d1 = snapDeg(d0 + 2, ct, nct);
+						int d2 = snapDeg(d1 + 2, ct, nct);
+						int oct = 12 * P->octave;
+						schedule(jitter, P, degToMidi(V, d0) + oct, gate, vel * 0.8f, pan - 0.5f);
+						schedule(jitter + 90, P, degToMidi(V, d1) + oct, gate, vel * 0.7f, pan);
+						schedule(jitter + 180, P, degToMidi(V, d2) + oct, gate, vel * 0.7f, pan + 0.5f);
+					} else {
+						schedule(jitter, P, midi, gate, vel, pan);
+					}
+				}
+			} else if (role == ROLE_BASS) {
+				// bass re-strikes on the beat, holds through the off-beats
+				bool onBeat = (col % 2) == 0;
+				if (p >= 0 && !onBeat && noteFor(role, col - 1, prev[p].y) == midi) started = false;
+				else schedule(jitter, P, midi, (int)(2.2f * ss), vel, pan * 0.3f);
+			} else { // PLUCK
+				float span = cl[c].ymax - cl[c].ymin;
+				if (span > 28.0f) {
+					// a steep stroke inside one column: strum up through the chord
+					int ct[4];
+					int nct = chordTones(col, ct);
+					int dLo = snapDeg(yToDeg(cl[c].ymax), ct, nct);
+					int dHi = yToDeg(cl[c].ymin);
+					int k = 0;
+					for (int d = dLo; d <= dHi && k < 6; d = snapDeg(d + 2, ct, nct), k++)
+						schedule(jitter + k * 900, P, degToMidi(V, d) + 12 * P->octave,
+						         (int)(2.0f * ss), vel * (1.0f - k * 0.08f), pan + (k & 1 ? 0.3f : -0.3f));
+				} else {
+					schedule(jitter, P, midi, (int)(2.0f * ss), vel, pan);
+					// a quiet sparkle an octave up, half a step later
+					if (sparkles < 3) {
+						schedule(jitter + (int)(ss * 0.5f), P, midi + 12, (int)ss, vel * 0.3f, -pan);
+						sparkles++;
+					}
+				}
+			}
+			if (started) spawnParticle(col * COL_W + COL_W / 2, y, V->palette[role]);
 		}
-		noteOn(&V->patch[role], midi, (int)(len * ss * 0.9f));
-		spawnParticle(col * COL_W + COL_W / 2, y, V->palette[role]);
 	}
 }
 
@@ -362,20 +593,42 @@ static void fillAudio(s16* out, int n) {
 			if (s != lastStep) { lastStep = s; triggerStep(s % STEPS); }
 			stepPos += stepInc;
 		}
-		float dry = 0;
-		for (int k = 0; k < MAX_VOICES; k++)
-			if (voices[k].on) dry += renderVoice(&voices[k]);
+		for (int k = 0; k < npend; k++) {
+			if (--pend[k].delay <= 0) {
+				Pending q = pend[k];
+				pend[k] = pend[--npend];
+				k--;
+				noteOn(q.p, q.midi, q.gate, q.vel, q.pan);
+			}
+		}
 
-		float y = delayBuf[dIdx];
-		fbLp += 0.35f * (y - fbLp);              // darker, warmer echoes
-		delayBuf[dIdx] = dry + fbLp * V->feedback;
+		float L = 0, R = 0;
+		for (int k = 0; k < MAX_VOICES; k++) {
+			Voice* v = &voices[k];
+			if (!v->on) continue;
+			float x = renderVoice(v);
+			L += x * v->gL;
+			R += x * v->gR;
+		}
+
+		// ping-pong echo: bounces left, right, left...
+		float eL = dlyL[dIdx], eR = dlyR[dIdx];
+		dLpL += 0.4f * (eL - dLpL);
+		dLpR += 0.4f * (eR - dLpR);
+		dlyL[dIdx] = (L + R) * 0.5f + dLpR * V->delayFb;
+		dlyR[dIdx] = dLpL * V->delayFb;
 		if (++dIdx >= dlen) dIdx = 0;
 
-		float m = (dry + y * V->wet) * 0.5f;
-		if (m > 1.0f) m = 1.0f;
-		else if (m < -1.0f) m = -1.0f;
-		else m = m * (1.5f - 0.5f * m * m);      // gentle soft clip
-		out[i] = (s16)(m * 30000.0f);
+		float wetL = L + eL * V->delayWet, wetR = R + eR * V->delayWet;
+		float rin = (wetL + wetR) * 0.5f;
+		float rvL = reverbCh(0, rin, V->revSize), rvR = reverbCh(1, rin, V->revSize);
+
+		float mL = (wetL + rvL * V->revWet) * 0.5f;
+		float mR = (wetR + rvR * V->revWet) * 0.5f;
+		if (mL > 1.0f) mL = 1.0f; else if (mL < -1.0f) mL = -1.0f; else mL = mL * (1.5f - 0.5f * mL * mL);
+		if (mR > 1.0f) mR = 1.0f; else if (mR < -1.0f) mR = -1.0f; else mR = mR * (1.5f - 0.5f * mR * mR);
+		out[2 * i] = (s16)(mL * 30000.0f);
+		out[2 * i + 1] = (s16)(mR * 30000.0f);
 	}
 }
 
@@ -385,19 +638,19 @@ static bool audioInit(void) {
 	ndspChnReset(0);
 	ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
 	ndspChnSetRate(0, SAMPLE_RATE);
-	ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
+	ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
 	float mix[12] = {0};
 	mix[0] = mix[1] = 1.0f;
 	ndspChnSetMix(0, mix);
 
-	audioMem = (s16*)linearAlloc(BUF_SAMPLES * NUM_BUFS * sizeof(s16));
+	audioMem = (s16*)linearAlloc(BUF_SAMPLES * NUM_BUFS * 2 * sizeof(s16));
 	if (!audioMem) { ndspExit(); return false; }
 	memset(waveBuf, 0, sizeof(waveBuf));
 	for (int i = 0; i < NUM_BUFS; i++) {
-		waveBuf[i].data_vaddr = &audioMem[i * BUF_SAMPLES];
+		waveBuf[i].data_vaddr = &audioMem[i * BUF_SAMPLES * 2];
 		waveBuf[i].nsamples = BUF_SAMPLES;
 		fillAudio(waveBuf[i].data_pcm16, BUF_SAMPLES);
-		DSP_FlushDataCache(waveBuf[i].data_pcm16, BUF_SAMPLES * sizeof(s16));
+		DSP_FlushDataCache(waveBuf[i].data_pcm16, BUF_SAMPLES * 2 * sizeof(s16));
 		ndspChnWaveBufAdd(0, &waveBuf[i]);
 	}
 	return true;
@@ -407,7 +660,7 @@ static void audioPump(void) {
 	for (int i = 0; i < NUM_BUFS; i++) {
 		if (waveBuf[i].status != NDSP_WBUF_DONE) continue;
 		fillAudio(waveBuf[i].data_pcm16, BUF_SAMPLES);
-		DSP_FlushDataCache(waveBuf[i].data_pcm16, BUF_SAMPLES * sizeof(s16));
+		DSP_FlushDataCache(waveBuf[i].data_pcm16, BUF_SAMPLES * 2 * sizeof(s16));
 		ndspChnWaveBufAdd(0, &waveBuf[i]);
 	}
 }
@@ -649,6 +902,7 @@ static void togglePlay(void) {
 
 static void setVibe(int v) {
 	vibe = (v + NUM_VIBES) % NUM_VIBES;
+	npend = 0;
 	for (int i = 0; i < MAX_VOICES; i++)   // let old notes ring out gently
 		if (voices[i].on) voices[i].stage = 2;
 }
@@ -669,6 +923,7 @@ static bool handleTap(int x, int y) {
 // ---------------------------------------------------------------- main
 int main(int argc, char** argv) {
 	(void)argc; (void)argv;
+	osSetSpeedupEnable(true);   // full New 3DS speed for the synth
 	gfxInitDefault();
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
 	C2D_Init(20000);
