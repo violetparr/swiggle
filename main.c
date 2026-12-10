@@ -579,6 +579,7 @@ static void drawTop(C2D_TextBuf tbuf, bool audioOk) {
 		}
 	}
 
+	if (!tbuf) return;   // system font unavailable: skip text rather than crash
 	C2D_TextBufClear(tbuf);
 	drawText(tbuf, V->name, 10, 6, 0.75f, C2D_Color32(255, 255, 255, 240));
 	drawText(tbuf, V->desc, 12, 30, 0.45f, C2D_Color32(255, 255, 255, 170));
@@ -674,7 +675,9 @@ int main(int argc, char** argv) {
 	C2D_Prepare();
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 	C3D_RenderTarget* bot = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-	C2D_TextBuf tbuf = C2D_TextBufNew(1024);
+	// citro2d halts the app (svcBreak) if the shared system font can't be mapped,
+	// which can happen when running as an installed CIA. Check first.
+	C2D_TextBuf tbuf = R_SUCCEEDED(fontEnsureMapped()) ? C2D_TextBufNew(1024) : NULL;
 
 	for (int i = 0; i < SINE_N; i++) sineTab[i] = sinf(2 * PI_F * i / SINE_N);
 	srand((unsigned)osGetTime());
@@ -744,7 +747,7 @@ int main(int argc, char** argv) {
 		ndspExit();
 		linearFree(audioMem);
 	}
-	C2D_TextBufDelete(tbuf);
+	if (tbuf) C2D_TextBufDelete(tbuf);
 	C2D_Fini();
 	C3D_Fini();
 	gfxExit();
