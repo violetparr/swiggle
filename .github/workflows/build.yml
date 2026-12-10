@@ -13,21 +13,34 @@ jobs:
     container: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Build 3dsx
         run: make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: |
+            Swiggle.3dsx
+            Swiggle.elf
+
+  cia:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
 
       - name: Get CIA tools (makerom + bannertool)
         run: |
-          apt-get update && apt-get install -y --no-install-recommends unzip curl ca-certificates
           mkdir -p /tmp/tools && cd /tmp/tools
           curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
           unzip -o makerom.zip
           curl -fsSL -o bannertool.tar.gz https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz
           tar xzf bannertool.tar.gz
-          cp "$(find . -type f -name makerom | head -1)" /usr/local/bin/makerom
-          cp "$(find . -type f -name bannertool | head -1)" /usr/local/bin/bannertool
-          chmod +x /usr/local/bin/makerom /usr/local/bin/bannertool
+          sudo cp "$(find . -type f -name makerom | head -1)" /usr/local/bin/makerom
+          sudo cp "$(find . -type f -name bannertool | head -1)" /usr/local/bin/bannertool
+          sudo chmod +x /usr/local/bin/makerom /usr/local/bin/bannertool
 
       - name: Build CIA
         run: |
